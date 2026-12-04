@@ -16,13 +16,26 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # ✅ حذف اکشن setup-android و استفاده مستقیم از SDK پیش‌نصب‌شده در محیط
-      # 1. پذیرش تمام لایسنس‌ها به صورت خودکار
-      # 2. نصب پکیج‌های موردنیاز (پلتفرم، بیلد تولز، NDK و CMake)
+      # ✅ راه‌اندازی SDK با استفاده از ابزارهای پیش‌نصب‌شده و مسیریابی صحیح
       - name: Setup Android SDK (using preinstalled)
+        id: android-sdk
+        shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+          set -euo pipefail
+          # پیدا کردن مسیر دقیق sdkmanager در محیط
+          SDKMANAGER_PATH="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          
+          if [ -z "$SDKMANAGER_PATH" ]; then
+            echo "::error::sdkmanager not found in $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          
+          echo "Using SDK manager at: $SDKMANAGER_PATH"
+          echo "SDKMANAGER_PATH=$SDKMANAGER_PATH" >> "$GITHUB_ENV"
+          
+          # پذیرش لایسنس‌ها و نصب پکیج‌های موردنیاز
+          yes | "$SDKMANAGER_PATH" --licenses > /dev/null || true
+          "$SDKMANAGER_PATH" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
       # C: آزمون واحد فرمانده کیفیت (بلاکینگ؛ اگر خراب باشد بیلد متوقف می‌شود)
       - name: C unit tests (azc)
