@@ -16,14 +16,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Accept all SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
-
-      - name: Install NDK and CMake
+      # ✅ حذف اکشن setup-android و استفاده مستقیم از SDK پیش‌نصب‌شده در محیط
+      # 1. پذیرش تمام لایسنس‌ها به صورت خودکار
+      # 2. نصب پکیج‌های موردنیاز (پلتفرم، بیلد تولز، NDK و CMake)
+      - name: Setup Android SDK (using preinstalled)
         run: |
-          yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1" > /dev/null
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
       # C: آزمون واحد فرمانده کیفیت (بلاکینگ؛ اگر خراب باشد بیلد متوقف می‌شود)
       - name: C unit tests (azc)
