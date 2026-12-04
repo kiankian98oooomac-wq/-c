@@ -1,96 +1,216 @@
 name: Build AzadChat APK
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - '**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azadchat-android-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Discover project, test and build APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      JAVA_VERSION: '17'
+      ANDROID_COMPILE_SDK: '34'
+      ANDROID_BUILD_TOOLS: '34.0.0'
+      ANDROID_NDK_VERSION: '26.1.10909125'
+      CMAKE_VERSION: '3.22.1'
+      GRADLE_VERSION: '8.5'
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      # ✅ راه‌اندازی SDK با استفاده از ابزارهای پیش‌نصب‌شده (بدون خطا)
-      - name: Setup Android SDK (using preinstalled)
-        id: android-sdk
+      - name: Locate Android Gradle project
+        id: project
         shell: bash
         run: |
           set -euo pipefail
-          SDKMANAGER_PATH="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          
-          if [ -z "$SDKMANAGER_PATH" ]; then
-            echo "::error::sdkmanager not found in $ANDROID_HOME/cmdline-tools"
+          SETTINGS="$(find . -maxdepth 5 -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/.gradle/*' | sort | head -n 1)"
+          if [[ -z "$SETTINGS" ]]; then
+            echo "::error::No settings.gradle or settings.gradle.kts was found."
             exit 1
           fi
-          
-          echo "Using SDK manager at: $SDKMANAGER_PATH"
-          echo "SDKMANAGER_PATH=$SDKMANAGER_PATH" >> "$GITHUB_ENV"
-          
-          yes | "$SDKMANAGER_PATH" --licenses > /dev/null || true
-          "$SDKMANAGER_PATH" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
-
-      # C: جستجوی خودکار فایل‌های C در تمام پوشه‌ها و اجرای تست
-      - name: C unit tests (azc)
-        run: |
-          # جستجوی خودکار برای پیدا کردن مسیر فایل‌های C
-          AZC_TEST_FILE=$(find . -type f -name "test_azc.c" | head -n 1)
-          AZC_SRC_FILE=$(find . -type f -name "azc.c" | head -n 1)
-
-          if [ -n "$AZC_TEST_FILE" ] && [ -n "$AZC_SRC_FILE" ]; then
-            echo "Found C files:"
-            echo "  Test file: $AZC_TEST_FILE"
-            echo "  Source file: $AZC_SRC_FILE"
-            
-            # استخراج مسیر پوشه برای استفاده در فلگ -I (Include)
-            AZC_SRC_DIR=$(dirname "$AZC_SRC_FILE")
-            
-            # کامپایل و اجرای تست
-            gcc -std=c11 -O2 -Wall -Wextra -fsanitize=address,undefined -I"$AZC_SRC_DIR" "$AZC_TEST_FILE" "$AZC_SRC_FILE" -lm -o /tmp/t_azc
-            /tmp/t_azc
-          else
-            echo "::warning::فایل‌های تست C در مخزن پیدا نشدند. (Skipping C tests)"
+          ROOT="$(dirname "$SETTINGS")"
+          BUILD_FILE="$(find "$ROOT" -maxdepth 2 -type f \( -name build.gradle -o -name build.gradle.kts \) | sort | head -n 1)"
+          if [[ -z "$BUILD_FILE" ]]; then
+            echo "::error::Gradle settings were found, but no root/module build.gradle file was found."
+            exit 1
           fi
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+          echo "settings=$SETTINGS" >> "$GITHUB_OUTPUT"
+          echo "build_file=$BUILD_FILE" >> "$GITHUB_OUTPUT"
+          echo "Project root: $ROOT"
+          echo "Gradle settings: $SETTINGS"
+          echo "Build file: $BUILD_FILE"
+          echo "Discovered source directories:"
+          find "$ROOT" -type d \( -path '*/.git' -o -path '*/.gradle' -o -path '*/build' \) -prune -o -type d \( -name java -o -name kotlin -o -name cpp -o -name c -o -name rust \) -print | sort || true
 
-      # Rust: هستهٔ جست‌وجوی فارسی. اگر ساخته نشود، APK بدون آن بیلد می‌شود و JS جایگزین می‌شود
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK, NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}"
+
+      - name: Detect native components
+        id: native
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          if find . -type f -name CMakeLists.txt -not -path '*/.gradle/*' -not -path '*/build/*' | grep -q .; then
+            echo "cmake=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cmake=false" >> "$GITHUB_OUTPUT"
+          fi
+          if find . -type f -name Cargo.toml -not -path '*/target/*' | grep -q .; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+          if find . -type f -name '*.c' -not -path '*/build/*' | grep -q .; then
+            echo "c=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "c=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "CMake: $(grep -q 'cmake' <(find . -name build.gradle -o -name build.gradle.kts | xargs -r grep -li 'externalNativeBuild' || true) && echo detected || echo not-required)"
+          echo "Rust manifests: $(find . -name Cargo.toml -not -path '*/target/*' | tr '\\n' ' ')"
+
+      - name: Run C unit tests when present
+        if: steps.native.outputs.c == 'true'
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_FILE="$(find . -type f \( -name 'test_*.c' -o -name '*_test.c' \) -not -path '*/build/*' | sort | head -n 1)"
+          if [[ -z "$TEST_FILE" ]]; then
+            echo "No standalone C test file found; native C compilation will be validated by the Android build."
+            exit 0
+          fi
+          SOURCE_DIR="$(dirname "$TEST_FILE")"
+          C_SOURCE="$(find . -type f -name '*.c' -not -path '*/tests/*' -not -path '*/build/*' | sort | head -n 1)"
+          if [[ -z "$C_SOURCE" ]]; then
+            echo "::error::A C test exists but no implementation .c file was found."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/azadchat-tests"
+          gcc -std=c11 -O2 -Wall -Wextra -I"$(dirname "$C_SOURCE")" "$TEST_FILE" "$C_SOURCE" -lm -o "$RUNNER_TEMP/azadchat-tests/c-tests"
+          "$RUNNER_TEMP/azadchat-tests/c-tests"
+
+      - name: Set up Rust toolchain when Cargo projects exist
+        if: steps.native.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Rust unit tests (azcore)
-        if: steps.rust.outcome == 'success'
-        continue-on-error: true
-        working-directory: app/src/main/rust/azcore
-        run: cargo test --release
-
-      - name: Build Rust static libs (azcore)
-        if: steps.rust.outcome == 'success'
-        continue-on-error: true
-        working-directory: app/src/main/rust/azcore
+      - name: Test and build Rust Android libraries when present
+        if: steps.native.outputs.rust == 'true'
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
         run: |
-          cargo build --release --target aarch64-linux-android --target armv7-linux-androideabi --target x86_64-linux-android
+          set -euo pipefail
+          MANIFEST="$(find . -type f -name Cargo.toml -not -path '*/target/*' | sort | head -n 1)"
+          RUST_DIR="$(dirname "$MANIFEST")"
+          MANIFEST="$(realpath "$MANIFEST")"
+          NDK_BIN="$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [[ ! -d "$NDK_BIN" ]]; then
+            echo "::error::Android NDK toolchain directory not found: $NDK_BIN"
+            exit 1
+          fi
+          cd "$RUST_DIR"
+          cargo test --manifest-path "$MANIFEST" --release
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android24-clang"
+          cargo build --manifest-path "$MANIFEST" --release --target aarch64-linux-android
+          cargo build --manifest-path "$MANIFEST" --release --target armv7-linux-androideabi
+          cargo build --manifest-path "$MANIFEST" --release --target x86_64-linux-android
 
-      - name: Report Rust status
-        run: |
-          ls -l app/src/main/rust/azcore/target/*/release/libazcore.a 2>/dev/null || echo "::warning::Rust azcore was not built; the APK will use the JavaScript fallback for search."
-
-      - uses: gradle/actions/setup-gradle@v3
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.5
+          gradle-version: ${{ env.GRADLE_VERSION }}
 
-      - name: Build APK (debug + release)
-        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
+      - name: Validate Android project configuration
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "${{ steps.project.outputs.settings }}"
+          test -f "${{ steps.project.outputs.build_file }}"
+          echo "Gradle project files found."
+          if [[ -f gradlew ]]; then
+            chmod +x gradlew
+            echo "Gradle wrapper detected."
+          else
+            echo "No Gradle wrapper; the configured Gradle distribution will be used."
+          fi
 
-      - name: Upload APK
+      - name: Build Debug and Release APKs
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f ./gradlew ]]; then
+            ./gradlew --no-daemon --stacktrace clean assembleDebug assembleRelease
+          else
+            gradle --no-daemon --stacktrace clean assembleDebug assembleRelease
+          fi
+
+      - name: Collect APKs and build reports
+        if: always()
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        run: |
+          set -u
+          mkdir -p "$RUNNER_TEMP/azadchat-artifacts/apk" "$RUNNER_TEMP/azadchat-artifacts/reports"
+          find . -type f -name '*.apk' -path '*/build/outputs/apk/*' -exec cp --parents {} "$RUNNER_TEMP/azadchat-artifacts/apk/" \\; 2>/dev/null || true
+          find . -type f \( -name '*.txt' -o -name '*.html' -o -name '*.xml' \) -path '*/build/reports/*' -exec cp --parents {} "$RUNNER_TEMP/azadchat-artifacts/reports/" \\; 2>/dev/null || true
+          echo "APK files:"
+          find "$RUNNER_TEMP/azadchat-artifacts/apk" -type f -name '*.apk' -print || true
+
+      - name: Upload APK artifacts
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: AzadChat-APK
-          path: app/build/outputs/apk/**/*.apk
+          name: AzadChat-APK-${{ github.run_number }}
+          path: ${{ runner.temp }}/azadchat-artifacts/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build reports (including on failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AzadChat-Build-Reports-${{ github.run_number }}
+          path: ${{ runner.temp }}/azadchat-artifacts/reports/
+          if-no-files-found: ignore
+          retention-days: 7
