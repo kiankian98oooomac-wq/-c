@@ -18,17 +18,20 @@ jobs:
 
       - uses: android-actions/setup-android@v3
 
+      - name: Accept all SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
       - name: Install NDK and CMake
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+          yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1" > /dev/null
 
-      # C: آزمون واحد فرمانده کیفیت (بلاکینگ)
+      # C: آزمون واحد فرمانده کیفیت (بلاکینگ؛ اگر خراب باشد بیلد متوقف می‌شود)
       - name: C unit tests (azc)
         run: |
           gcc -std=c11 -O2 -Wall -Wextra -fsanitize=address,undefined -Iapp/src/main/c tests/test_azc.c app/src/main/c/azc.c -lm -o /tmp/t_azc
           /tmp/t_azc
 
-      # Rust: اگر ساخته نشود، APK بدون آن بیلد می‌شود و JS جایگزین می‌شود
+      # Rust: هستهٔ جست‌وجوی فارسی. اگر ساخته نشود، APK بدون آن بیلد می‌شود و JS جایگزین می‌شود (continue-on-error)
       - name: Install Rust
         id: rust
         continue-on-error: true
